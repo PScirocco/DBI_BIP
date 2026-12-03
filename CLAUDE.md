@@ -52,8 +52,12 @@ IPハード設計者の担当。担当者は GUI・ワークフロー・可視�
 | `material/AMOLED_Image_sticking_prevention_compensation_v01.pptx`（2018, Matsui） | DBI補正アルゴリズムの理論。劣化モデルの根拠 |
 | `material/Platform Concept for DBI & BIP development.pptx`（2026.07, Matsui & Isobe） | シミュレータ＋DBI/BIP評価プラットフォームの構想 |
 
-## 現在の状況（2026-11-25）
+## 現在の状況（2026-12-03）
 
+- **2026-12-03 セッションを区切った。最新の引き継ぎは `doc/progress/261203_引き継ぎ資料.md`・`261203_次セッション開始プロンプト.md`**。
+  11/25〜12/03 のセッション：進捗報告07 の md を修正（UI の変更の理由を追記、「旧アプリとの違いと理由」の頁、章.節の番号、コアに手を入れた理由を先頭・コアの要点を高速化の前提へ・入力出力の表を APPENDIX へ。**未 commit**、PDF は担当者が削除）。
+  deg1・deg2 の CSV は計算・継承・再開には使わない（stat だけ）と回答、減らす案（出力の選択など）は保留。
+  **松井さんのレビュー（`material/team/Meeting/20261203/matsui/劣化Sim_ツール評価結果_261203.xlsx` の「1stVer」）**：No.1（PQ評価の温度）・No.3（実行前のストレスの指定）を確認して対応案を出した（実装なし）。No.2 は未対応。対応方針は次のセッションで相談
 - **2026-11-25 BI-sim.exe を onefile（1つの EXE、`_internal` フォルダなし）に変更**（担当者の依頼。インストーラでの確認 OK の後）：`installer/bisim.spec` は onefile、`build_exe.ps1` は `--distpath dist\BI-sim` で従来と同じ `dist\BI-sim\BI-sim.exe`。起動のたびに `%TEMP%\_MEIxxxxxx` へ展開するので起動・終了は遅くなるが計算の速さは同じ。インストーラは前の版の `_internal` を消して入れ替える。EXEビルド手順書 §5・§9（「展開は初回だけ」は誤りだったので訂正）。**別PCで確認 OK**（インストーラも OK）
 - **2026-11-25 インストーラを追加**（担当者の依頼：Python の無いPCで EXE 1つでインストール）：`installer/setup_main.py`（tkinter の画面、既定 `%LOCALAPPDATA%\Programs\BI-sim`・管理者不要、更新時はプログラムだけ入れ替えログ・設定・出力は残す、スタートメニュー・デスクトップ、HKCU の「アプリ」登録、`uninstall.bat`）、`installer/setup.spec`（onefile）、`build_exe.ps1` が最後に `dist\BI-sim_setup_YYMMDD.exe` を作る。開発PCでは PyInstaller が無いので、`--silent` で インストール・更新・アンインストール（残す／消す）を確認済み。**別PCで確認 OK**（`doc/progress/261125_インストーラ確認チェックリスト.md`）
 - **2026-11-25 ③の「サブモデルの差し替え」を「BC設定（個体）の差し替え」に変更**（担当者の指示。松井さんの「mm・sm＝機種ごと、bcsetting＝個体ごと」を重視。selftest 125/125）：
