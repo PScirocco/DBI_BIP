@@ -30,6 +30,9 @@ def folder_label(key: str) -> str:
 
 
 def init_label(recipe: Recipe) -> str:
+    if recipe.init_stress == "step":
+        n = recipe.init_stress_step
+        return t("init.step_n", n=n) if n >= 1 else t("init.step_unset")
     return t(f"init.{recipe.init_stress}")
 
 

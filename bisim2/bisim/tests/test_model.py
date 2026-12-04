@@ -351,3 +351,100 @@ def test_use_standard_panel_folders_if_missing():
         seq2.panel.bcsetting = "bc_unit7.csv"
         seq2.use_standard_panel_folders_if_missing()
         assert seq2.folders["bcset"] == d and seq2.folders["model"] == str(STD_DEGPARAM_SM.parent)
+
+
+# --------------------------------------------------------------------------- #
+#  ステップを指定して継承（2026-12-04。松井さんのレビュー 12/03 No.3）
+# --------------------------------------------------------------------------- #
+def test_init_stress_step_roundtrip_and_validate():
+    r = Recipe(recipe_name="pqB", step_type="eval", init_stress="step", init_stress_step=1)
+    d = r.to_dict()
+    assert d["init_stress"] == "step" and d["init_stress_step"] == 1
+    r2 = Recipe.from_dict(d)
+    assert r2.init_stress == "step" and r2.init_stress_step == 1 and r2.validate() == []
+    # 番号が無い旧 JSON・壊れた値は 0（未指定）。未指定は validate で知らせる
+    assert Recipe.from_dict({"init_stress": "prev"}).init_stress_step == 0
+    assert Recipe.from_dict({"init_stress": "step", "init_stress_step": "x"}).init_stress_step == 0
+    assert any("init_stress_step" in p for p in Recipe(init_stress="step").validate())
+
+
+def _seq_abcd():
+    seq = Sequence(folders={"bcset": "C:/bc", "model": "C:/mdl"})
+    seq.recipes = [Recipe(recipe_name="age1"),
+                   Recipe(recipe_name="pqA", step_type="eval", init_stress="prev"),
+                   Recipe(recipe_name="age2", init_stress="prev"),
+                   Recipe(recipe_name="pqB", step_type="eval", init_stress="step", init_stress_step=1)]
+    return seq
+
+
+def test_inherit_source_and_step_ref_problems():
+    seq = _seq_abcd()
+    assert [seq.inherit_source(i) for i in range(4)] == [None, 0, 1, 0]
+    assert seq.step_ref_problems() == []
+    seq.recipes[3].init_stress_step = 0
+    assert seq.step_ref_problems() == [(4, "unset")]
+    seq.recipes[3].init_stress_step = 4                     # 自分自身
+    assert seq.step_ref_problems() == [(4, "later")]
+    assert seq.step_ref_problems([0, 1]) == []              # 調べるステップを絞れる
+
+
+def test_remap_step_refs_on_move_delete_duplicate():
+    import copy
+    seq = _seq_abcd()
+    rs = seq.recipes
+    # 並べ替え：age1 と pqA を入れ替え → pqB の継承元（age1）は #2 に
+    old = list(rs)
+    rs[0], rs[1] = rs[1], rs[0]
+    assert seq.remap_step_refs(old) == [] and rs[3].init_stress_step == 2
+    rs[0], rs[1] = rs[1], rs[0]
+    seq.remap_step_refs([rs[1], rs[0], rs[2], rs[3]])
+    assert rs[3].init_stress_step == 1
+    # 複製：age1 の後ろに複製を入れる → pqB は元の age1（#1）のまま。pqB の複製も age1 を指す
+    old = list(rs)
+    rs.insert(1, copy.deepcopy(rs[0]))
+    rs.append(copy.deepcopy(rs[4]))
+    seq.remap_step_refs(old)
+    assert rs[4].init_stress_step == 1 and rs[5].init_stress_step == 1
+    # 前のステップを消す → 番号が詰まる
+    old = list(rs)
+    del rs[1]
+    seq.remap_step_refs(old)
+    assert [r.init_stress_step for r in rs if r.init_stress == "step"] == [1, 1]
+    # 継承元を消す → 未指定（0）になり、消えたステップを返す
+    old = list(rs)
+    del rs[0]
+    assert seq.remap_step_refs(old) == [3, 4]
+    assert seq.step_ref_problems() == [(3, "unset"), (4, "unset")]
+
+
+def test_bcset_chain_rule_applies_to_step_ref():
+    """ステップ指定の継承も、継承元と同じ BC設定（個体）でなければならない。"""
+    seq = _seq_abcd()
+    assert seq.bcset_chain_problems() == []
+    seq.recipes[3].bcset_override = "bc_b.csv"              # 継承元 age1 は個体A → NG
+    assert seq.bcset_chain_problems() == [(4, STD_BCSET.name, "bc_b.csv")]
+    seq.recipes[0].bcset_override = "bc_b.csv"              # 継承元も個体B → OK（pqA は age1 と違う → NG）
+    assert seq.bcset_chain_problems() == [(2, "bc_b.csv", STD_BCSET.name)]
+
+
+def test_old_eval_step_gets_fixed_25c_with_warning():
+    """以前の形式（目印なし）の PQ評価ステップは、結果を変えないよう固定温度 25℃ にして知らせる（2026-12-04）。"""
+    from bisim.model import EVAL_TEMP_KEY, LEGACY_EVAL_TEMP_C
+    old_eval = {"recipe_name": "pq", "step_type": "eval", "heatmap": "ht.mp4", "heatmap_mode": "file",
+                "fixed_temp_c": 60.0}
+    old_aging = {"recipe_name": "age", "step_type": "aging", "heatmap": "ht.mp4", "heatmap_mode": "file"}
+    old_png = {"recipe_name": "pq2", "input_image": "a.png"}           # 種別の欄も無い（拡張子から PQ評価）
+    seq = Sequence.from_dict({"recipes": [old_aging, old_eval, old_png]})
+    a, e, p = seq.recipes
+    assert a.heatmap_mode == "file"                                     # Aging はそのまま
+    assert (e.heatmap_mode, e.fixed_temp_c) == ("fixed", LEGACY_EVAL_TEMP_C)
+    assert (p.heatmap_mode, p.fixed_temp_c) == ("fixed", LEGACY_EVAL_TEMP_C)
+    assert any("02, 03" in w and "25℃" in w for w in seq.load_warnings)
+    # 保存し直すと目印が付き、次からはレシピの設定のまま
+    d = e.to_dict()
+    assert d[EVAL_TEMP_KEY] == "recipe"
+    e.heatmap_mode, e.fixed_temp_c = "file", 30.0
+    e2 = Recipe.from_dict(e.to_dict())
+    assert (e2.heatmap_mode, e2.fixed_temp_c) == ("file", 30.0)
+    assert not getattr(e2, "_legacy_eval_temp", False)
+    assert not any("PQ評価" in w for w in Sequence.from_dict(seq.to_dict()).load_warnings)

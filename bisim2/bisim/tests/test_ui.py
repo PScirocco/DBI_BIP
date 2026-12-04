@@ -182,7 +182,7 @@ def test_run_tab_shows_movie_info_for_selected_step():
 
 
 def test_step_type_selector_switches_settings():
-    """③ステップ種別を手動で選ぶ。PQ評価ではヒートマップ・Sim条件（Aging条件）を隠す。"""
+    """③ステップ種別を手動で選ぶ。PQ評価では ACCEL_RATIO・AGING_TIME だけ隠す（温度は設定する。2026-12-04）。"""
     if not _pyside_ok():
         return
     from bisim.ui.i18n import t
@@ -196,14 +196,19 @@ def test_step_type_selector_switches_settings():
     cfg.ed_name.setText("pq_A")             # 未適用の入力が種別変更で消えないこと
     cfg.cmb_kind.setCurrentIndex(1)         # → PQ評価（即時反映）
     assert r.step_type == "eval"
-    # Sim条件のうち Aging 条件は隠し、表示条件（DBV_NIT・DPK_ON・GADJ）は出したまま（フェーズF）
+    # ACCEL_RATIO・AGING_TIME は隠し、温度（ヒートマップ／固定温度・TMP_L/H）と表示条件は出したまま
     assert cfg.gb_sim.isVisibleTo(cfg)
-    assert not any(cfg._f3.isRowVisible(w) for w in cfg._aging_rows)
+    assert not cfg._f3.isRowVisible(cfg.sp_accel) and not cfg._f3.isRowVisible(cfg.sp_aging)
+    assert cfg._f3.isRowVisible(cfg.sp_tl) and cfg._f3.isRowVisible(cfg.sp_th)
     assert cfg._f3.isRowVisible(cfg.sp_dbv) and cfg._f3.isRowVisible(cfg.cb_dpk)
-    assert not cfg._f1.isRowVisible(cfg._row_ht) and not cfg._f1.isRowVisible(cfg._row_ht_fixed)
+    assert cfg._f1.isRowVisible(cfg._row_ht) and cfg._f1.isRowVisible(cfg._row_ht_fixed)
+    cfg.cb_ht_fixed.setChecked(True)
+    cfg.sp_fixed_temp.setValue(40.0)
+    cfg.sp_tl.setValue(30.0)
     assert cfg.ed_name.text() == "pq_A"
     assert win.steps_tab.table.item(0, 3).text() == t("kind.eval")    # ②の Type 列
     assert cfg._collect_into_recipe() and r.step_type == "eval" and r.recipe_name == "pq_A"
+    assert r.heatmap_mode == "fixed" and r.fixed_temp_c == 40.0 and r.sim_param["TMP_L"] == 30.0
 
     cfg.cmb_kind.setCurrentIndex(0)         # → Aging に戻すと欄が戻る
     assert r.step_type == "aging" and all(cfg._f3.isRowVisible(w) for w in cfg._aging_rows)
@@ -1232,3 +1237,53 @@ def test_bcset_override_via_config_tab():
         cfg.cb_bc.setChecked(False)
         assert r0.bcset_override == "" and STD_BCSET.name in cfg.lbl_bc_status.text()
     _close(win)
+
+
+def test_inherit_from_step_via_config_and_steps_tabs():
+    """③で「ステップを指定して継承」を選ぶ・②の並べ替え／削除で継承元の番号が付け直される（2026-12-04）。"""
+    if not _pyside_ok():
+        return
+    from PySide6.QtWidgets import QMessageBox
+    from bisim.model import Recipe
+    from bisim.ui.tabs._common import init_label
+    win = _new_window()
+    orig_w = QMessageBox.warning
+    warned = []
+    QMessageBox.warning = staticmethod(lambda *a, **k: warned.append(a[2]))
+    try:
+        win.sequence.recipes = [_movie_recipe("age1"),
+                                Recipe(recipe_name="pqA", step_type="eval", init_stress="prev"),
+                                _movie_recipe("age2"),
+                                Recipe(recipe_name="pqB", step_type="eval")]
+        win.steps_changed()
+        cfg = win.config_tab
+        win.steps_tab._select_row(3)
+        assert cfg.row == 3 and not cfg.step_host.isVisibleTo(cfg)
+        cfg.cmb_init.setCurrentIndex(2)                       # ステップを指定して継承
+        assert cfg.step_host.isVisibleTo(cfg)
+        assert cfg.cmb_init_step.count() == 4                 # 「選んでください」＋ #1〜#3
+        assert cfg._selected_init_step() == 0
+        cfg.cmb_init_step.setCurrentIndex(cfg.cmb_init_step.findData(1))
+        assert "#1" in cfg.pv_prev._title.text()               # 継承元（ステップ #1）の画像
+        cfg._apply()
+        pqB = win.sequence.recipes[3]
+        assert pqB.init_stress == "step" and pqB.init_stress_step == 1
+        assert "#1" in init_label(pqB)
+        # 1番目のステップには選べるステップが無い
+        win.steps_tab._select_row(0)
+        cfg.cmb_init.setCurrentIndex(2)
+        assert cfg.cmb_init_step.count() == 1 and cfg._selected_init_step() == 0
+        cfg.cmb_init.setCurrentIndex(0)
+        # ②で age1 を下へ → pqB の継承元は #2 に付け直される（警告なし）
+        win.steps_tab._select_row(0)
+        win.steps_tab._move(1)
+        assert pqB.init_stress_step == 2 and not warned
+        # 継承元（age1）を削除 → 未指定になり、警告が出る
+        win.steps_tab._select_row(1)
+        win.steps_tab._del()
+        assert pqB.init_stress_step == 0 and len(warned) == 1 and "#3" in warned[0]
+        # 未指定のままでは実行しない
+        assert win.sequence.step_ref_problems() == [(3, "unset")]
+        _close(win)
+    finally:
+        QMessageBox.warning = orig_w

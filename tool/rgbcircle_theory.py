@@ -65,7 +65,7 @@ sys.path.insert(0, str(TOOL_DIR))
 from _seqpaths import APP_DIR_HELP, load_sequence, resolve_folder  # noqa: E402
 
 COLORS = "rgb"
-EVAL_TEMP_C = 25.0                               # bisim.engine.EVAL_TEMP_C と同じ（PQ評価は温度設定なし）
+EVAL_TEMP_C = 25.0                               # 以前の形式の PQ評価の温度（bisim.model.LEGACY_EVAL_TEMP_C と同じ）
 STD_CONF = REPO / "source" / "dbi_conf"          # bisim の標準のパネル設定フォルダ
 STD_BCSET, STD_SM = "bcsetting.csv", "degparam_sm.csv"
 BGR_INDEX = {"b": 0, "g": 1, "r": 2}
@@ -198,15 +198,17 @@ class Params:
 
     @classmethod
     def from_recipe(cls, rc: dict, is_aging: bool, panel: Panel, mm_list: dict) -> "Params":
-        # PQ評価は温度設定なし（bisim は EVAL_TEMP_C 固定）。Aging は固定温度モードのみ対応
-        if is_aging and rc.get("heatmap_mode") != "fixed":
+        # 温度は固定温度モードのみ対応。PQ評価は 2026-12-04 から Aging と同じくレシピの温度（目印 eval_temp="recipe"）。
+        # 目印の無い以前の形式の PQ評価は 25℃ 固定（bisim も開いたときに固定温度 25℃ にする）
+        legacy_eval = not is_aging and rc.get("eval_temp") != "recipe"
+        if not legacy_eval and rc.get("heatmap_mode") != "fixed":
             sys.exit(f"{rc['recipe_name']}: 固定温度モード（ヒートマップなし）のみ対応")
         sp = dict(SIM_DEFAULTS)
         sp.update(rc["sim_param"])
         if int(sp["DPK_ON"]) != 0:
             sys.exit(f"{rc['recipe_name']}: DPK_ON=0 のみ対応")
         mm = {k: {c: float(mm_list[k][MODEL_INDEX[c]]) for c in COLORS} for k in ("N", "K0", "Q", "B0", "A")}
-        temp_c = float(rc["fixed_temp_c"]) if is_aging else EVAL_TEMP_C
+        temp_c = EVAL_TEMP_C if legacy_eval else float(rc["fixed_temp_c"])
         p = cls(panel=panel, mm=mm, accel=float(sp["ACCEL_RATIO"]), temp_k=temp_c + 273.0,
                 aging_time=float(sp.get("AGING_TIME", 0.0)), dbv=float(sp["DBV_NIT"]),
                 gadj={c: float(sp["GADJ"][MODEL_INDEX[c]]) for c in COLORS})

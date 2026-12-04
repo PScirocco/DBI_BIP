@@ -65,10 +65,17 @@ def parse_model_param(d) -> dict:
             model[k] = [float(x) for x in v]
     return model
 
-INIT_STRESS = ("none", "prev", "file")
+# step＝番号で指定したステップから継承（2026-12-04。Aging から枝分かれして複数の PQ評価をする用途）
+INIT_STRESS = ("none", "prev", "step", "file")
 # ステップ種別（手動選択）: aging＝ストレスを貯める / eval＝貯めない（劣化後の見え方だけ作る）
 STEP_TYPES = ("aging", "eval")
 HEATMAP_MODES = ("file", "fixed")     # fixed = ヒートマップなし・パネル全面を固定温度
+# PQ評価の温度（2026-12-04）：以前（10/19〜）PQ評価は温度設定なし・内部 25℃ 固定だった。今は Aging と同じく
+# レシピのヒートマップ／固定温度・TMP_L/H を使う。目印 EVAL_TEMP_KEY の無い JSON の PQ評価ステップは、
+# 結果を変えないよう開いたときに「固定温度 LEGACY_EVAL_TEMP_C」にする（Recipe.from_dict）
+LEGACY_EVAL_TEMP_C = 25.0
+EVAL_TEMP_KEY = "eval_temp"
+EVAL_TEMP_VALUE = "recipe"
 
 CHECKPOINT_ROOT = "_stops"     # 出力フォルダ配下の停止チェックポイント置き場
 
@@ -158,8 +165,11 @@ class Recipe:
     # （mm・sm は機種ごと。2026-11-18 決定）。旧 JSON の model_param は Sequence.from_dict が移す
     sim_param: dict = field(default_factory=_fresh_sim)
     sim_param_csv: str = ""
-    init_stress: str = "none"             # none | prev | file
+    init_stress: str = "none"             # none | prev | step | file
     init_stress_files: dict = field(default_factory=dict)      # {"r":name,...} for "file"
+    # init_stress="step" のときの継承元のステップ番号（1始まり。0＝未指定）。このステップより前のステップを指す。
+    # ②で並べ替え・削除・複製したときは Sequence.remap_step_refs が付け直す（継承元を消したら 0）
+    init_stress_step: int = 0
     # ステップ種別（"aging" | "eval"）。入力が動画か静止画かとは独立に手動で選ぶ。
     # 空のまま作ると入力ファイルの拡張子から決める（.png→eval、それ以外→aging）。
     # 種別の欄が無い旧 JSON も同じ規則で読み込むので、従来のシーケンスは同じ動作になる。
@@ -202,6 +212,8 @@ class Recipe:
                 parse_sim_value(k, self.sim_param[k])
             except (TypeError, ValueError):
                 problems.append(f"sim_param[{k}] が不正: {self.sim_param[k]!r}")
+        if self.init_stress == "step" and self.init_stress_step < 1:
+            problems.append("init_stress_step（継承元のステップ）が未指定")
         if self.init_stress == "file":
             for c in ("r", "g", "b"):
                 if not self.init_stress_files.get(c):
@@ -222,6 +234,8 @@ class Recipe:
             "bcset_override": self.bcset_override,
             "init_stress": self.init_stress,
             "init_stress_files": dict(self.init_stress_files),
+            "init_stress_step": self.init_stress_step,
+            EVAL_TEMP_KEY: EVAL_TEMP_VALUE,       # PQ評価もレシピの温度設定を使う形式（2026-12-04）
         }
 
     @classmethod
@@ -243,10 +257,14 @@ class Recipe:
             fixed_temp_c = float(d.get("fixed_temp_c", 25.0))
         except (TypeError, ValueError):
             fixed_temp_c = 25.0
+        try:
+            init_step = max(int(d.get("init_stress_step", 0) or 0), 0)
+        except (TypeError, ValueError):
+            init_step = 0
         step_type = d.get("step_type", "")
         if step_type not in STEP_TYPES:
             step_type = ""                   # 旧 JSON：拡張子から決める（__post_init__）
-        return cls(
+        r = cls(
             recipe_name=str(d.get("recipe_name", "recipe")),
             step_type=step_type,
             input_image=str(d.get("input_image", "")),
@@ -258,7 +276,13 @@ class Recipe:
             bcset_override=str(d.get("bcset_override", "") or ""),
             init_stress=init,
             init_stress_files=dict(d.get("init_stress_files") or {}),
+            init_stress_step=init_step,
         )
+        if r.is_eval and d.get(EVAL_TEMP_KEY) != EVAL_TEMP_VALUE:
+            # 以前の形式の PQ評価ステップ：温度の欄は使われていなかった（内部 25℃ 固定）。同じ結果になるよう固定温度に
+            r.heatmap_mode, r.fixed_temp_c = "fixed", LEGACY_EVAL_TEMP_C
+            r._legacy_eval_temp = True        # Sequence.from_dict が知らせる（保存しない）
+        return r
 
     def save(self, path) -> None:
         _write_json(path, self.to_dict())
@@ -334,17 +358,72 @@ class Sequence:
         """サブモデルのパス（機種ごと＝シーケンスに1組）。"""
         return Path(self.folders["model"]) / self.panel.degparam_sm
 
-    def bcset_chain_problems(self, indices=None) -> list:
-        """前ステップ継承のステップで、前のステップと BC設定（個体）が違うものの一覧（(ステップ番号, 前, 今)）。
+    def inherit_source(self, index: int) -> "int | None":
+        """``index`` のステップが初期ストレスを受け継ぐステップ（0始まり）。継承しないなら None。
 
-        個体Aの電流で劣化させたパネルを個体Bとして続けて扱うことになるので、実行させない（2026-11-25 決定）。
-        ``indices`` を渡すとそのステップだけ調べる（既定は全ステップ）。
+        前ステップ継承＝1つ前、ステップ指定＝``init_stress_step`` のステップ。番号が範囲外・未指定でもそのまま返す
+        （正しいかは ``step_ref_problems`` で調べる）。
+        """
+        r = self.recipes[index]
+        if r.init_stress == "prev":
+            return index - 1
+        if r.init_stress == "step":
+            return r.init_stress_step - 1
+        return None
+
+    def step_ref_problems(self, indices=None) -> list:
+        """ステップ指定の継承で、継承元が正しくないステップの一覧（(ステップ番号, 理由)）。
+
+        理由は "unset"（未指定・継承元を削除した）／"later"（自分と同じか後ろのステップ）。
         """
         out = []
         for i in (range(len(self.recipes)) if indices is None else indices):
-            if i <= 0 or i >= len(self.recipes) or self.recipes[i].init_stress != "prev":
+            if i < 0 or i >= len(self.recipes) or self.recipes[i].init_stress != "step":
                 continue
-            a, b = self.bcset_path(i - 1), self.bcset_path(i)
+            n = self.recipes[i].init_stress_step
+            if n < 1:
+                out.append((i + 1, "unset"))
+            elif n - 1 >= i:
+                out.append((i + 1, "later"))
+        return out
+
+    def remap_step_refs(self, old_recipes: list) -> list:
+        """②で並べ替え・削除・複製した後に、ステップ指定の継承元の番号を付け直す。
+
+        ``old_recipes`` は操作前の ``recipes`` の並び（同じ Recipe オブジェクト）。継承元は「操作前の番号の
+        ステップ」（オブジェクト）で決め、操作後のその位置に付け直す（複製したステップも同じ継承元を指す）。
+        継承元が消えた場合は 0（未指定）にする。戻り値は未指定になったステップの番号（1始まり）の一覧。
+        """
+        lost = []
+        for i, r in enumerate(self.recipes):
+            if r.init_stress != "step" or r.init_stress_step < 1:
+                continue
+            k = r.init_stress_step - 1
+            if k >= len(old_recipes):
+                continue
+            src = old_recipes[k]
+            new = next((j for j, x in enumerate(self.recipes) if x is src), None)
+            if new is None:
+                r.init_stress_step = 0
+                lost.append(i + 1)
+            else:
+                r.init_stress_step = new + 1
+        return lost
+
+    def bcset_chain_problems(self, indices=None) -> list:
+        """前ステップ継承・ステップ指定の継承で、継承元と BC設定（個体）が違うステップの一覧（(ステップ番号, 継承元, 今)）。
+
+        個体Aの電流で劣化させたパネルを個体Bとして続けて扱うことになるので、実行させない（2026-11-25 決定。
+        ステップ指定の継承も同じ。2026-12-04）。``indices`` を渡すとそのステップだけ調べる（既定は全ステップ）。
+        """
+        out = []
+        for i in (range(len(self.recipes)) if indices is None else indices):
+            if i <= 0 or i >= len(self.recipes):
+                continue
+            src = self.inherit_source(i)
+            if src is None or not 0 <= src < i:
+                continue
+            a, b = self.bcset_path(src), self.bcset_path(i)
             if os.path.normcase(os.path.abspath(a)) != os.path.normcase(os.path.abspath(b)):
                 out.append((i + 1, a.name, b.name))
         return out
@@ -396,6 +475,12 @@ class Sequence:
             warnings.append(
                 "サブモデルのステップごとの差し替えは廃止しました（サブモデルは機種ごと＝①で1つ）。"
                 f"差し替えを指定していたステップ {', '.join(f'{n:02d}' for n in used_sm)} は ①のサブモデルを使います")
+        legacy_eval = [i + 1 for i, r in enumerate(recipes) if getattr(r, "_legacy_eval_temp", False)]
+        if legacy_eval:                          # 2026-12-04：PQ評価もレシピの温度設定を使うようにした
+            warnings.append(
+                f"以前の形式の PQ評価ステップ {', '.join(f'{n:02d}' for n in legacy_eval)} は、今までと同じ結果になるよう"
+                f"「ヒートマップなし（固定温度 {LEGACY_EVAL_TEMP_C:g}℃）」にしました（以前は PQ評価の温度を設定できず、"
+                f"内部で {LEGACY_EVAL_TEMP_C:g}℃ 固定でした）。変えるときは③で設定してください")
         return cls(
             sequence_name=str(d.get("sequence_name", "sequence")),
             folders=folders,

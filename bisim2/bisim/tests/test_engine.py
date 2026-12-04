@@ -165,19 +165,55 @@ def test_eval_movie_does_not_accumulate():
         assert _movie_count(out["movie"]) == 4
 
 
-def test_eval_has_no_temperature_setting():
-    """PQ評価は温度設定なし：ヒートマップ・固定温度の設定に関係なく EVAL_TEMP_C で計算する。"""
+def test_eval_uses_recipe_temperature():
+    """PQ評価も Aging と同じくレシピのヒートマップ／固定温度・TMP_L/H をコアに渡す（2026-12-04。
+    以前は温度設定なし・25℃ 固定）。"""
     with tempfile.TemporaryDirectory() as d:
-        r = Recipe(recipe_name="pq01", input_image=_STILL, heatmap="no_such_heatmap.png",
-                  step_type="eval", heatmap_mode="file")
-        res = engine.run_recipe(recipe=r, folders=_folders(d), sequence_name="T",
-                                nn="01", model=_model())     # ヒートマップが無くても動く
-        assert np.allclose(res.temp_kelvin, engine.EVAL_TEMP_C + 273.0)
-        r2 = Recipe(recipe_name="pq02", input_image=_STILL, step_type="eval",
+        r = Recipe(recipe_name="pq01", input_image=_STILL, step_type="eval",
                    heatmap_mode="fixed", fixed_temp_c=80.0)
+        res = engine.run_recipe(recipe=r, folders=_folders(d), sequence_name="T",
+                                nn="01", model=_model())
+        assert np.allclose(res.temp_kelvin, 80.0 + 273.0)
+        r2 = Recipe(recipe_name="pq02", input_image=_STILL, heatmap=_STILL_HT, step_type="eval",
+                    heatmap_mode="file")
+        r2.sim_param.update(TMP_L=30.0, TMP_H=70.0)
         res2 = engine.run_recipe(recipe=r2, folders=_folders(d), sequence_name="T",
                                  nn="02", model=_model())
-        assert np.allclose(res2.temp_kelvin, engine.EVAL_TEMP_C + 273.0)
+        ht = imio.imread(_COMMON / _STILL_HT)
+        assert np.allclose(res2.temp_kelvin, ht[:, :, 0] / 255.0 * 40.0 + 30.0 + 273.0)
+        r3 = Recipe(recipe_name="pq03", input_image=_STILL, heatmap="no_such_heatmap.png",
+                    step_type="eval", heatmap_mode="file")
+        try:
+            engine.run_recipe(recipe=r3, folders=_folders(d), sequence_name="T", nn="03", model=_model())
+        except engine.EngineError as e:
+            assert "ヒートマップ" in str(e)
+        else:
+            raise AssertionError("PQ評価でもヒートマップが無ければ EngineError")
+
+
+def test_eval_image_follows_tmp_l_when_a_is_nonzero():
+    """新コアは PQ評価（dt=0）でも劣化画像の deg1＝exp(−stat^(B0+A·T)) に温度が入る（A≠0 のとき）。
+    2026-12-04 時点のコアでは画像の T は TMP_L（全面）で、ヒートマップは stat の累積にだけ使われる。"""
+    with tempfile.TemporaryDirectory() as d:
+        dd = Path(d)
+        f = _folders(d)
+        f["input_image"] = str(dd)
+        img = _small_still(dd)
+        age = Recipe(recipe_name="age", input_image=img, step_type="aging", heatmap_mode="fixed")
+        age.sim_param.update(ACCEL_RATIO=1e5, AGING_TIME=3e5)
+        st = engine.run_recipe(recipe=age, folders=f, sequence_name="T", nn="01", model=_model()).state
+        mm = _mm()
+        mm["A"] = [0.002] * 3
+        outs = {}
+        for temp in (25.0, 60.0):
+            pq = Recipe(recipe_name="pq", input_image=img, step_type="eval", heatmap_mode="fixed",
+                        fixed_temp_c=temp)
+            init = engine.StressState(st.r.copy(), st.g.copy(), st.b.copy())
+            res = engine.run_recipe(recipe=pq, folders=f, sequence_name="T", nn="02", model=_model(),
+                                    initial_state=init, model_param=mm)
+            assert np.array_equal(res.state.r, st.r)            # PQ評価はストレスを貯めない
+            outs[temp] = res._img_bgr
+        assert not np.array_equal(outs[25.0], outs[60.0])
 
 
 def test_still_image_aging_stop_and_resume_matches_uninterrupted():
@@ -882,7 +918,8 @@ def test_run_sequence_uses_panel_mm_and_step_bcset_with_chain_rule():
         r2 = Recipe(recipe_name="unitB", input_image=img, step_type="aging", heatmap_mode="fixed",
                     bcset_override="bc_alt.csv")
         r2.sim_param.update(ACCEL_RATIO=1000.0, AGING_TIME=1000.0)
-        r3 = Recipe(recipe_name="pqB", input_image=img, step_type="eval", init_stress="prev")
+        r3 = Recipe(recipe_name="pqB", input_image=img, step_type="eval", init_stress="prev",
+                    heatmap_mode="fixed")
         seq.recipes = [r1, r2, r3]
         # ステップ03 は前ステップ継承なのに、個体B（bc_alt）→ 個体A（シーケンスの BC設定）になる → 実行しない
         assert seq.bcset_chain_problems() == [(3, "bc_alt.csv", STD_BCSET.name)]
@@ -915,7 +952,7 @@ def test_eval_step_uses_display_conditions():
         st = engine.run_recipe(recipe=age, folders=f, sequence_name="T", nn="01", model=_model()).state
         out = {}
         for dbv in (2000.0, 600.0):
-            pq = Recipe(recipe_name="pq", input_image=img, step_type="eval")
+            pq = Recipe(recipe_name="pq", input_image=img, step_type="eval", heatmap_mode="fixed")
             pq.sim_param["DBV_NIT"] = dbv
             init = engine.StressState(st.r.copy(), st.g.copy(), st.b.copy())
             res = engine.run_recipe(recipe=pq, folders=f, sequence_name="T", nn="02", model=_model(),
@@ -923,3 +960,55 @@ def test_eval_step_uses_display_conditions():
             assert np.array_equal(res.state.r, st.r)            # PQ評価はストレスを貯めない
             out[dbv] = res
         assert not np.allclose(out[2000.0].deg2.g, out[600.0].deg2.g)
+
+
+def test_run_sequence_inherits_from_chosen_step():
+    """ステップを指定して継承（2026-12-04）：Aging → PQ評価A → Aging2 → PQ評価B（#1 を継承）。
+    PQ評価B は Aging2 ではなく Aging1 の stat から始まる。連続実行（メモリ）・単独実行（ファイル）とも同じ。"""
+    with tempfile.TemporaryDirectory() as d:
+        dd = Path(d)
+        f = _folders(d)
+        f["input_image"] = str(dd)
+        img = _small_still(dd)
+
+        def aging(name, init="none"):
+            r = Recipe(recipe_name=name, input_image=img, step_type="aging", heatmap_mode="fixed",
+                       init_stress=init)
+            r.sim_param.update(ACCEL_RATIO=1e5, AGING_TIME=3e5)
+            return r
+        seq = Sequence(sequence_name="BR", folders=f)
+        seq.recipes = [aging("age1"),
+                       Recipe(recipe_name="pqA", input_image=img, step_type="eval", init_stress="prev",
+                              heatmap_mode="fixed"),
+                       aging("age2", "prev"),
+                       Recipe(recipe_name="pqB", input_image=img, step_type="eval", heatmap_mode="fixed",
+                              init_stress="step", init_stress_step=1)]
+        res = engine.run_sequence(sequence=seq, model=_model())
+        assert np.array_equal(res[3].state.r, res[0].state.r)            # Aging1 の stat
+        assert not np.array_equal(res[3].state.r, res[2].state.r)        # Aging2 ではない
+        a = res[0].aging_seconds
+        assert a > 0 and res[2].cumulative_aging_seconds == 2 * a
+        assert res[3].cumulative_aging_seconds == a                      # 累積は継承元から
+        for x in res:
+            engine.write_recipe_outputs(result=x, folders=f, sequence_name="BR", model=_model(),
+                                        model_param=_mm())
+        # 単独実行：継承元のファイルから読む
+        one = engine.run_sequence(sequence=seq, model=_model(), only_index=3)
+        assert np.array_equal(one[0].state.r, res[0].state.r)
+        # 継承元の結果が無い → 分かるエラー
+        (dd / "BR_01_age1_stat_r.csv").unlink()
+        try:
+            engine.run_sequence(sequence=seq, model=_model(), only_index=3)
+        except engine.EngineError as e:
+            assert "継承元のステップ01" in str(e)
+        else:
+            raise AssertionError("継承元の結果が無いときは EngineError")
+        # 継承元が未指定・後ろのステップ → 実行しない
+        for bad in (0, 4):
+            seq.recipes[3].init_stress_step = bad
+            try:
+                engine.run_sequence(sequence=seq, model=_model())
+            except engine.EngineError as e:
+                assert "ステップ04" in str(e)
+            else:
+                raise AssertionError("継承元が正しくないときは EngineError")

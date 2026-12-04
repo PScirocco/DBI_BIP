@@ -1,10 +1,11 @@
 """③ ステップ設定（仕様 5-③）
 
 選択中レシピを編集する。プレビュー3面（入力 / ヒートマップ / 前ステップの画像）、
-Sim条件＋CSV、初期ストレス（なし / 前ステップ継承 / ファイル指定）。
+Sim条件＋CSV、初期ストレス（なし / 前ステップ継承 / ステップを指定して継承 / ファイル指定）。
+ステップを指定して継承（2026-12-04）：このステップより前のステップを番号で選ぶ（Aging から枝分かれして複数の PQ評価をする用途）。
 モデルパラメータ（mm）はフェーズF からシーケンスのパネル設定（①）に移した。
-ステップ種別（Aging / PQ評価）は手動で選ぶ。PQ評価ではヒートマップと Sim条件のうち Aging 条件
-（ACCEL_RATIO・TMP_L/H・AGING_TIME）の欄を隠す（ストレスを貯めない・温度設定なし。2026-10-19 決定）。
+ステップ種別（Aging / PQ評価）は手動で選ぶ。PQ評価では Sim条件のうち ACCEL_RATIO・AGING_TIME の欄を隠す
+（ストレスを貯めない）。ヒートマップ／固定温度と TMP_L/H は PQ評価でも設定する（2026-12-04。以前は温度設定なし）。
 表示条件（DBV_NIT・DPK_ON・GADJ）は PQ評価でも設定する（フェーズF）。
 BC設定（個体）の差し替え（任意。2026-11-25）：このステップだけ別の bcsetting を使う（個体ごとに Aging を比べる用途）。
 前ステップ継承のステップは前のステップと同じ BC設定でなければ実行できない。サブモデルの差し替えは廃止（機種ごと＝①で1つ）。
@@ -27,7 +28,7 @@ from bisim.ui.tabs._common import FileWatch, with_btn
 from bisim.ui.widgets import ImagePanel, read_first_frame
 
 IMG_FILTER = "画像・動画 / images & movies (*.png *.mp4);;すべて / all (*)"
-INIT_KEYS = ["none", "prev", "file"]
+INIT_KEYS = ["none", "prev", "step", "file"]
 
 
 class StepConfigTab(QWidget):
@@ -100,6 +101,23 @@ class StepConfigTab(QWidget):
         self.cmb_init.addItems([t(f"init.{k}") for k in INIT_KEYS])
         self.cmb_init.currentIndexChanged.connect(self._on_init_changed)
         g.addWidget(self.cmb_init)
+        # ステップを指定して継承（2026-12-04）：このステップより前のステップを選ぶ
+        self.step_host = QWidget()
+        sg = QVBoxLayout(self.step_host)
+        sg.setContentsMargins(0, 0, 0, 0)
+        srow = QHBoxLayout()
+        self.l_init_step = QLabel(t("cfg.init.step"))
+        self.cmb_init_step = QComboBox()
+        self.cmb_init_step.currentIndexChanged.connect(self._on_init_step_changed)
+        srow.addWidget(self.l_init_step)
+        srow.addWidget(self.cmb_init_step, 1)
+        sg.addLayout(srow)
+        self.lbl_init_step_note = QLabel(t("cfg.init.step_note"))
+        self.lbl_init_step_note.setWordWrap(True)
+        self.lbl_init_step_note.setStyleSheet("color:#555;")
+        sg.addWidget(self.lbl_init_step_note)
+        self.step_host.setVisible(False)
+        g.addWidget(self.step_host)
         self.file_host = QWidget()
         fg = QFormLayout(self.file_host)
         self.ed_sr, self.ed_sg, self.ed_sb = QLineEdit(), QLineEdit(), QLineEdit()
@@ -148,7 +166,8 @@ class StepConfigTab(QWidget):
         f3.addRow(self.l_dpk, self.cb_dpk)
         f3.addRow(self.l_gadj, gadj_host)
         self._f3 = f3
-        self._aging_rows = (self.sp_accel, self.sp_tl, self.sp_th, self.sp_aging)  # PQ評価では隠す
+        # PQ評価では隠す（ストレスを貯めないので使わない）。TMP_L/H はコアの引数なので PQ評価でも出す（2026-12-04）
+        self._aging_rows = (self.sp_accel, self.sp_aging)
         self.lbl_sim_csv = QLabel(t("cfg.sim_csv_none"))
         f3.addRow(self.lbl_sim_csv)
         hb_sim = QHBoxLayout()
@@ -242,7 +261,7 @@ class StepConfigTab(QWidget):
         return self.main.sequence.folders
 
     def set_enabled(self, on: bool):
-        for w in (self.ed_name, self.cmb_kind, self.ed_img, self.cmb_init,
+        for w in (self.ed_name, self.cmb_kind, self.ed_img, self.cmb_init, self.cmb_init_step,
                   self.sp_accel, self.sp_tl, self.sp_th, self.sp_aging, self.btn_apply,
                   self.b_img, self.cb_ht_fixed, self.b_load_sim, self.b_save_sim,
                   self.sp_dbv, self.cb_dpk, *self.sp_gadj, self.cb_bc):
@@ -276,6 +295,7 @@ class StepConfigTab(QWidget):
         self.cmb_init.blockSignals(True)
         self.cmb_init.setCurrentIndex(INIT_KEYS.index(recipe.init_stress))
         self.cmb_init.blockSignals(False)
+        self._fill_init_steps(recipe.init_stress_step)
         f = recipe.init_stress_files
         self.ed_sr.setText(f.get("r", ""))
         self.ed_sg.setText(f.get("g", ""))
@@ -313,6 +333,8 @@ class StepConfigTab(QWidget):
             r.recipe_name = name
         r.step_type = STEP_TYPES[self.cmb_kind.currentIndex()]
         r.init_stress = INIT_KEYS[self.cmb_init.currentIndex()]
+        if r.init_stress == "step":
+            r.init_stress_step = self._selected_init_step()
         r.heatmap_mode = "fixed" if self.cb_ht_fixed.isChecked() else "file"
         r.fixed_temp_c = self.sp_fixed_temp.value()
         r.init_stress_files = {
@@ -476,17 +498,16 @@ class StepConfigTab(QWidget):
         self.main.run_tab.refresh_steps()
 
     def _sync_kind_widgets(self, refresh: bool = True):
-        """PQ評価ではヒートマップ（温度）と Sim条件のうち Aging 条件の欄を隠す。
+        """PQ評価では Sim条件のうち ACCEL_RATIO・AGING_TIME の欄を隠す（ストレスを貯めないので使わない）。
 
+        ヒートマップ／固定温度と TMP_L・TMP_H は PQ評価でも出す（コアの引数なので、コアの中で使うかに関係なく
+        設定できるようにする。2026-12-04 担当者の指示。以前は「温度設定なし・25℃ 固定」で隠していた）。
         表示条件（DBV_NIT・DPK_ON・GADJ）は PQ評価でも使うので出したまま（フェーズF。2026-11-17 決定）。
         """
         is_eval = STEP_TYPES[self.cmb_kind.currentIndex()] == "eval"
-        self._f1.setRowVisible(self._row_ht, not is_eval)
-        self._f1.setRowVisible(self._row_ht_fixed, not is_eval)
         for w in self._aging_rows:
             self._f3.setRowVisible(w, not is_eval)
-        self.lbl_kind_note.setText(
-            t("cfg.kind.note_eval", v=engine.EVAL_TEMP_C) if is_eval else t("cfg.kind.note_aging"))
+        self.lbl_kind_note.setText(t("cfg.kind.note_eval") if is_eval else t("cfg.kind.note_aging"))
         if refresh and self.recipe is not None:
             self._refresh_previews()
 
@@ -499,7 +520,40 @@ class StepConfigTab(QWidget):
     def _on_init_changed(self):
         key = INIT_KEYS[self.cmb_init.currentIndex()]
         self.file_host.setVisible(key == "file")
+        self.step_host.setVisible(key == "step")
         self._refresh_prev_preview(key)
+
+    # -- ステップを指定して継承（2026-12-04）--
+    def _fill_init_steps(self, selected: int):
+        """継承元の選択肢（このステップより前のステップ）を作り直し、``selected``（1始まり）を選ぶ。
+
+        ``selected`` が選べない番号（未指定・継承元を削除した・後ろのステップ）なら「選んでください」を出す。
+        """
+        cmb = self.cmb_init_step
+        cmb.blockSignals(True)
+        cmb.clear()
+        seq = self.main.sequence
+        n_before = self.row if self.row is not None else 0
+        if n_before == 0:
+            cmb.addItem(t("cfg.init.step_none"), 0)
+        else:
+            if not 1 <= selected <= n_before:
+                cmb.addItem(t("cfg.init.step_unset"), 0)
+            for i in range(n_before):
+                r = seq.recipes[i]
+                cmb.addItem(t("cfg.init.step_item", n=i + 1, name=r.recipe_name, kind=t(f"kind.{r.kind}")), i + 1)
+            k = cmb.findData(selected if 1 <= selected <= n_before else 0)
+            cmb.setCurrentIndex(max(k, 0))
+        cmb.blockSignals(False)
+
+    def _selected_init_step(self) -> int:
+        """画面で選んでいる継承元のステップ番号（1始まり。未選択は 0）。"""
+        v = self.cmb_init_step.currentData()
+        return int(v) if v else 0
+
+    def _on_init_step_changed(self, _idx: int):
+        if self.recipe is not None:
+            self._refresh_prev_preview(INIT_KEYS[self.cmb_init.currentIndex()])
 
     # -- ヒートマップなし（固定温度）--
     def _sync_heatmap_widgets(self, tab_enabled: bool):
@@ -528,9 +582,7 @@ class StepConfigTab(QWidget):
         fh = self._folders()["heatmap"]
         self.pv_img.set_bgr(
             read_first_frame(str(Path(fi) / r.input_image)) if r.input_image else None)
-        if STEP_TYPES[self.cmb_kind.currentIndex()] == "eval":
-            self.pv_ht.set_message(t("cfg.pv.heatmap_eval"))
-        elif self.cb_ht_fixed.isChecked():
+        if self.cb_ht_fixed.isChecked():
             self.pv_ht.set_message(t("cfg.pv.heatmap_fixed", v=self.sp_fixed_temp.value()))
         else:
             self.pv_ht.set_bgr(
@@ -539,22 +591,33 @@ class StepConfigTab(QWidget):
         self._refresh_prev_preview(INIT_KEYS[self.cmb_init.currentIndex()])
 
     def _refresh_prev_preview(self, key: str):
+        """継承元の画像を出す。前ステップ継承＝1つ前、ステップ指定＝選んでいるステップ（未適用でも）。"""
         self.pv_prev.set_title(t("cfg.pv.prev"))
-        if key != "prev" or self.row is None or self.row == 0:
+        if key not in ("prev", "step") or self.row is None or self.row == 0:
             self.pv_prev.set_message(t("cfg.pv.first"))
             return
+        if key == "prev":
+            pidx = self.row - 1
+            title, title_named, notrun = "cfg.pv.prev", "cfg.pv.prev_named", "cfg.pv.prev_notrun"
+        else:
+            pidx = self._selected_init_step() - 1
+            title, title_named, notrun = "cfg.pv.src", "cfg.pv.src_named", "cfg.pv.src_notrun"
+            if not 0 <= pidx < self.row:
+                self.pv_prev.set_title(t("cfg.pv.src", n="-"))
+                self.pv_prev.set_message(t("cfg.pv.src_unset"))
+                return
+            self.pv_prev.set_title(t(title, n=pidx + 1))
         seq = self.main.sequence
-        pidx = self.row - 1
         prev = seq.recipes[pidx]
         nn = Sequence.recipe_number(pidx)
         out = Path(self._folders()["output"])
         for kind, ext in (("movie", "mp4"), ("image", "png")):
             cand = out / naming.output_name(seq.sequence_name, nn, prev.recipe_name, kind, ext=ext)
             if cand.exists():
-                self.pv_prev.set_title(t("cfg.pv.prev_named", name=cand.name))
+                self.pv_prev.set_title(t(title_named, name=cand.name, n=pidx + 1))
                 self.pv_prev.set_bgr(read_first_frame(str(cand)))
                 return
-        self.pv_prev.set_message(t("cfg.pv.prev_notrun", n=pidx + 1))
+        self.pv_prev.set_message(t(notrun, n=pidx + 1))
 
     # -- sim csv --
     def _load_sim_csv(self):
@@ -621,6 +684,10 @@ class StepConfigTab(QWidget):
         self.cmb_init.addItems([t(f"init.{k}") for k in INIT_KEYS])
         self.cmb_init.setCurrentIndex(max(cur, 0))
         self.cmb_init.blockSignals(False)
+        self.l_init_step.setText(t("cfg.init.step"))
+        self.lbl_init_step_note.setText(t("cfg.init.step_note"))
+        if self.recipe is not None:
+            self._fill_init_steps(self._selected_init_step())   # 選択肢の文言（未適用の選択は残す）
         self.b_load_sim.setText(t("cfg.btn.load_csv"))
         self.b_save_sim.setText(t("cfg.btn.save_csv"))
         self.l_accel.setText(t("cfg.accel"))

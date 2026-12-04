@@ -52,8 +52,23 @@ IPハード設計者の担当。担当者は GUI・ワークフロー・可視�
 | `material/AMOLED_Image_sticking_prevention_compensation_v01.pptx`（2018, Matsui） | DBI補正アルゴリズムの理論。劣化モデルの根拠 |
 | `material/Platform Concept for DBI & BIP development.pptx`（2026.07, Matsui & Isobe） | シミュレータ＋DBI/BIP評価プラットフォームの構想 |
 
-## 現在の状況（2026-12-03）
+## 現在の状況（2026-12-04）
 
+- **2026-12-04 松井さんのレビュー（12/03）No.1 に対応：PQ評価でも温度（ヒートマップ／固定温度・TMP_L・TMP_H）を設定できるように**（担当者の指示。selftest 133/133）。
+  コアの引数（`ht`・`simconf_dict` の TMP_L/H）なので、**コアの中で使うかに関係なく UI で設定できるようにする**（担当者の方針）。PQ評価で隠すのは ACCEL_RATIO・AGING_TIME だけ。
+  `engine.EVAL_TEMP_C` は廃止。レシピ JSON に目印 `"eval_temp": "recipe"`、目印の無い以前の PQ評価ステップは開いたときに固定温度 25℃（`model.LEGACY_EVAL_TEMP_C`）にして警告（結果は変わらない）。
+  **コアで確認したこと**：劣化画像の deg1 は `temp=TMP_L`（全面）で計算（`source/main.py` 329〜334 行）、ヒートマップの温度は 477 行で作って stat の累積にだけ使う。
+  → PQ評価の画像に効くのは TMP_L だけ（A≠0 のとき）。Aging の画像も同じ。**松井さんに意図どおりか確認する**（担当者に報告済み）。
+  `tool/rgbcircle_theory.py` も目印に対応
+- **2026-12-04 松井さんのレビュー（12/03）No.3 に対応：初期ストレスに「ステップを指定して継承」を追加**（担当者の指示。selftest 131/131）。
+  用途は Aging から枝分かれして複数の PQ評価をすること（例 01 Aging → 02 PQ評価A → 03 Aging2 → 04 PQ評価B＝#1 を継承）。
+  PQ評価は stat を変えないので「前ステップ継承」でも計算上はできたが、**画面から分からない**（担当者：ユーザーは UI の情報しか知り得ない）ため番号で明示する。
+  `Recipe.init_stress="step"`・`init_stress_step`（1始まり）、`Sequence.inherit_source`・`step_ref_problems`・`remap_step_refs`（②の削除・複製・並べ替えで付け直し、継承元を消したら未指定＋警告）、
+  `bcset_chain_problems` は継承元と比べる。`engine.run_sequence` は継承元の stat をメモリで渡す（**コアは stat を書き換えるので、後でもう一度継承される stat は複製を渡す**）。
+  累積 Aging 時間は継承元から。③に継承元の選択欄・説明文・プレビュー「継承元（ステップ #N）の画像」。GUI仕様 更新。
+  3色円のデータで 02 と 04 の画像が同じことを確認。**画面確認は `doc/progress/261204_確認チェックリスト.md`（2項目、未実施）**。
+  No.2 は回答のみ（回答案は会話で渡した。xlsx には書かない）。
+  進捗報告07（PDF の削除を含む）と 12/03 の引き継ぎは commit 済み（`a89f7ec`・`c9611ee`）
 - **2026-12-03 セッションを区切った。最新の引き継ぎは `doc/progress/261203_引き継ぎ資料.md`・`261203_次セッション開始プロンプト.md`**。
   11/25〜12/03 のセッション：進捗報告07 の md を修正（UI の変更の理由を追記、「旧アプリとの違いと理由」の頁、章.節の番号、コアに手を入れた理由を先頭・コアの要点を高速化の前提へ・入力出力の表を APPENDIX へ。**未 commit**、PDF は担当者が削除）。
   deg1・deg2 の CSV は計算・継承・再開には使わない（stat だけ）と回答、減らす案（出力の選択など）は保留。
@@ -139,7 +154,7 @@ IPハード設計者の担当。担当者は GUI・ワークフロー・可視�
 - **2026-10-19 議事録 `doc/review/261015_progress-mtg_BI-sim_minutes.txt` の指摘1〜3に対応（実装済み・selftest 85/85）**：
   (1) **ステップ種別を手動選択**（`Recipe.step_type` = `aging`/`eval`。旧 JSON は拡張子から決定）。
   静止画 Aging は **fps=1**（1フレーム=1秒×ACCEL_RATIO）、PQ評価は動画・静止画ともストレスを貯めない（`dt=0`）。
-  PQ評価は**温度設定なし**（内部 25℃固定＝`engine.EVAL_TEMP_C`。モデル変更までの暫定）で、③ではヒートマップ・Sim条件欄を隠す
+  PQ評価は**温度設定なし**（内部 25℃固定。モデル変更までの暫定）で、③ではヒートマップ・Sim条件欄を隠す（**2026-12-04 に廃止**：PQ評価も温度を設定する）
   → 10/16 に見つけた「静止画は Aging しない」「評価ステップの温度不整合」はこれで解消。
   (2) **画像サイズ検査**：③で入力画像・ヒートマップを選んだ時点で、シーケンス内で最初に見つかる画像のサイズと比べ、違えば警告して選択させない（`engine.sequence_reference_size`）。
   (3) ③プレビューの文言「前回の Aging 結果」→「**前ステップの画像**」。
@@ -246,7 +261,7 @@ IPハード設計者の担当。担当者は GUI・ワークフロー・可視�
 | `naming.py` | 入出力ファイル名の生成・分解、`sanitize_name`（`_`→`-`）、`stop_dir`（`_stops/` チェックポイントのフォルダ名） | A/D |
 | `paramio.py` | model/sim パラメータ CSV I/O（CLI版 `degparam_mm.csv` / `simconf.csv` と互換） | B |
 | `imio.py` | Unicode パス対応の画像 I/O（prototype から移植） | B |
-| `engine.py` | `run_recipe` は種別で分岐（Aging×動画／Aging×静止画＝`STILL_AGING_FPS`=1／PQ評価＝`dt=0`・`EVAL_TEMP_C`=25℃固定）/ `media_size`・`sequence_reference_size`（③の画像サイズ検査）/ `DegradationModel`（差し替え点。`update(..., deg2=None)`）/ `CoreModel`（新コア `burn_in_core` のラップ。bcsetting・sm を読み、`use_bcset` でステップごとに BC設定を差し替え（11/25）、Band 選択を BC設定・`DBV_NIT`・`DPK_ON` ごとにキャッシュ。`panel_key`。フェーズF）/ `check_bcset`・`check_sm`（パネル設定ファイルの検査）/ `panel_key`・`file_key` / `core_sim_dict`・`CORE_SIM_DEFAULTS` / `RGBMaps`（deg2 など）/ `StressState` / `RunControl` / `ResumePlan`・`write_stop_checkpoint`・`build_resume_plan`・`remove_stop_checkpoint`（停止・再開。`StopState` は `model.py`）/ `run_recipe`（`resume_from`/`resume_video` で連続動画。`heatmap_mode="fixed"` 時は `source/` 無改変のまま `TMP_L=TMP_H=fixed_temp_c` を渡してヒートマップ不要に。`AGING_TIME`>0 で目標時間駆動＝超過打切り／不足なら動画を周回連結、`resume_from` が周回をまたぐ場合は `% frames_total` でシーク、見積りは `aging_time_add_frames()` に共通化）/ `run_sequence` / 出力の確定・破棄 / `format_aging`（時:分:秒表示）/ `movie_meta`（fps・総フレーム数） / `black_mask_bgr`・`RunResult.input_black`（⑤で除く黒の画素。フェーズF） | B/D |
+| `engine.py` | `run_recipe` は種別で分岐（Aging×動画／Aging×静止画＝`STILL_AGING_FPS`=1／PQ評価＝`dt=0`。温度は Aging と同じくレシピのヒートマップ／固定温度・TMP_L/H（12/04。以前は 25℃ 固定））/ `media_size`・`sequence_reference_size`（③の画像サイズ検査）/ `DegradationModel`（差し替え点。`update(..., deg2=None)`）/ `CoreModel`（新コア `burn_in_core` のラップ。bcsetting・sm を読み、`use_bcset` でステップごとに BC設定を差し替え（11/25）、Band 選択を BC設定・`DBV_NIT`・`DPK_ON` ごとにキャッシュ。`panel_key`。フェーズF）/ `check_bcset`・`check_sm`（パネル設定ファイルの検査）/ `panel_key`・`file_key` / `core_sim_dict`・`CORE_SIM_DEFAULTS` / `RGBMaps`（deg2 など）/ `StressState` / `RunControl` / `ResumePlan`・`write_stop_checkpoint`・`build_resume_plan`・`remove_stop_checkpoint`（停止・再開。`StopState` は `model.py`）/ `run_recipe`（`resume_from`/`resume_video` で連続動画。`heatmap_mode="fixed"` 時は `source/` 無改変のまま `TMP_L=TMP_H=fixed_temp_c` を渡してヒートマップ不要に。`AGING_TIME`>0 で目標時間駆動＝超過打切り／不足なら動画を周回連結、`resume_from` が周回をまたぐ場合は `% frames_total` でシーク、見積りは `aging_time_add_frames()` に共通化）/ `run_sequence` / 出力の確定・破棄 / `format_aging`（時:分:秒表示）/ `movie_meta`（fps・総フレーム数） / `black_mask_bgr`・`RunResult.input_black`（⑤で除く黒の画素。フェーズF） | B/D |
 | `logio.py` | `Logger`（`_log_BISim/` セッションローテーション＝起動ごとに新ファイル。容量超過時は同一セッション内でも新パートへ、総容量上限、画面表示 listener） | B |
 | `ui/` | `theme.py`（明るいグレー基調）/ `i18n.py`（JP/EN・文言レビュー反映）/ `widgets.py` / `main_window.py`（`MainWindow`＋`SimWorker`）/ `tabs/`（5タブ。`folders.py`①にパネル設定欄（フェーズF）、`step_config.py`③にステップ種別の選択＋PQ評価時はヒートマップ・Sim条件欄を隠す＋ファイル選択時の画像サイズ検査、`run.py`④に選択ステップの動画情報＋AGING_TIME判定ラベル、`results.py`⑤の輝度残存率マップは deg1／deg2／deg1×deg2 の選択ボタン＋0〜1／面内最小〜最大（フェーズF）、累積時間マップはR/G/B各色独自の最大値で正規化） | C/D |
 | `installer/` | `bisim.spec`（PyInstaller 6.x・onedir）/ `bisim_launcher.py` / `build_exe.ps1` / `README.md`。手順は `doc/EXEビルド手順書.md` | E |

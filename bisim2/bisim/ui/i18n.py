@@ -148,10 +148,20 @@ STR: dict[str, dict[str, str]] = {
                       "en": "The panel settings (tab 1) cannot be used.\n\n{msg}"},
     "panel.err.step_bc": {"ja": "ステップ #{n} の BC設定の差し替え {name} を使えません:\n{problems}",
                           "en": "The BC-setting override {name} of step #{n} cannot be used:\n{problems}"},
-    "panel.err.chain": {"ja": "初期ストレスが「前ステップ継承」のステップは、前のステップと同じ BC設定（個体）でなければ実行できません"
+    "panel.err.chain": {"ja": "初期ストレスが「前ステップ継承」「ステップを指定して継承」のステップは、継承元のステップと"
+                              "同じ BC設定（個体）でなければ実行できません"
                               "（個体Aで劣化させたパネルを個体Bとして続けることになるため）。\n\n{items}",
-                        "en": "A step whose initial stress is 'inherit previous' must use the same BC settings (panel unit) "
-                              "as the previous step (otherwise a panel aged as unit A would continue as unit B).\n\n{items}"},
+                        "en": "A step whose initial stress is 'inherit prev' or 'inherit from step' must use the same "
+                              "BC settings (panel unit) as its source step "
+                              "(otherwise a panel aged as unit A would continue as unit B).\n\n{items}"},
+    "panel.err.stepref": {"ja": "初期ストレスが「ステップを指定して継承」のステップで、継承元のステップが正しくありません。"
+                                "③で継承元のステップを選び直してください。\n\n{items}",
+                          "en": "The source step of a step whose initial stress is 'inherit from step' is not valid. "
+                                "Choose the source step again in tab 3.\n\n{items}"},
+    "panel.err.stepref_unset": {"ja": "ステップ #{n}：継承元が未指定（継承元のステップを削除した場合を含む）",
+                                "en": "Step #{n}: no source step (including when the source step was deleted)"},
+    "panel.err.stepref_later": {"ja": "ステップ #{n}：継承元がこのステップと同じか後ろのステップ",
+                                "en": "Step #{n}: the source step is this step or a later step"},
     "panel.err.chain_item": {"ja": "ステップ #{n}：{a} → {b}", "en": "Step #{n}: {a} -> {b}"},
 
     # ---- steps tab ----
@@ -186,6 +196,16 @@ STR: dict[str, dict[str, str]] = {
               "so the stop states will be discarded (resuming from the stop position will no longer be possible, "
               "and the saved partial results will be deleted).\n\nContinue?"},
     "steps.copy_suffix": {"ja": "-copy", "en": "-copy"},
+    "steps.ref.title": {"ja": "継承元のステップ", "en": "Source step"},
+    "steps.ref.lost": {"ja": "継承元のステップを削除したため、次のステップの継承元が未指定になりました。"
+                             "③で継承元のステップを選び直してください。\n\nステップ #{nums}",
+                       "en": "The source step was deleted, so the following steps no longer have a source step. "
+                             "Choose the source step again in tab 3.\n\nStep #{nums}"},
+    "steps.ref.later": {"ja": "次のステップの継承元が、そのステップと同じか後ろになりました（このままでは実行できません）。"
+                              "③で継承元のステップを選び直すか、順番を戻してください。\n\nステップ #{nums}",
+                        "en": "The source step of the following steps is now the step itself or a later step "
+                              "(they cannot be run like this). Choose the source step again in tab 3, "
+                              "or restore the order.\n\nStep #{nums}"},
 
     "kind.aging": {"ja": "Aging", "en": "Aging"},
     "kind.eval": {"ja": "PQ評価", "en": "PQ Eval"},
@@ -193,7 +213,10 @@ STR: dict[str, dict[str, str]] = {
 
     "init.none": {"ja": "なし", "en": "None"},
     "init.prev": {"ja": "前ステップ継承", "en": "Inherit prev"},
+    "init.step": {"ja": "ステップを指定して継承", "en": "Inherit from step"},
     "init.file": {"ja": "ファイル指定", "en": "From files"},
+    "init.step_n": {"ja": "ステップ #{n} を継承", "en": "Inherit step #{n}"},
+    "init.step_unset": {"ja": "ステップを指定して継承（未指定）", "en": "Inherit from step (not set)"},
 
     "status.pending": {"ja": "未実行", "en": "Not run"},
     "status.running": {"ja": "実行中", "en": "Running"},
@@ -218,12 +241,11 @@ STR: dict[str, dict[str, str]] = {
               "A still image is repeated at fps=1 (1 frame = 1 s x ACCEL_RATIO)."},
     "cfg.kind.note_eval": {
         "ja": "PQ評価：ストレスを貯めず、劣化後の見え方の画像・動画だけを作ります"
-              "（入力は動画・静止画のどちらでも可）。温度設定なし（内部は {v:g}℃ 固定。"
-              "モデル変更までの暫定）。Sim条件のうち Aging 条件は使わず、表示条件（DBV_NIT・DPK_ON・GADJ）だけ使います。",
+              "（入力は動画・静止画のどちらでも可）。温度（ヒートマップ／固定温度・TMP_L・TMP_H）と"
+              "表示条件（DBV_NIT・DPK_ON・GADJ）を使います。ACCEL_RATIO・AGING_TIME は使いません。",
         "en": "PQ eval: does not accumulate stress; only renders how the degraded panel looks "
-              "(movie or still image). No temperature setting (fixed {v:g}degC internally, "
-              "provisional until the model update). Of the Sim conditions, only the display conditions "
-              "(DBV_NIT, DPK_ON, GADJ) are used; the aging conditions are not."},
+              "(movie or still image). Uses the temperature (heat map / fixed temperature, TMP_L, TMP_H) "
+              "and the display conditions (DBV_NIT, DPK_ON, GADJ). ACCEL_RATIO and AGING_TIME are not used."},
     "cfg.size.title": {"ja": "画像サイズが違います", "en": "Image size mismatch"},
     "cfg.size.msg": {
         "ja": "選択した {sel}（{w}×{h}）は、シーケンスの基準サイズ（{rw}×{rh}）と違うため選択できません。\n\n"
@@ -234,8 +256,6 @@ STR: dict[str, dict[str, str]] = {
               "All images in a sequence (input images and heat maps), movies or stills, must have the same size."},
     "cfg.size.unreadable": {"ja": "画像・動画を読めませんでした: {name}",
                             "en": "Could not read the image/movie: {name}"},
-    "cfg.pv.heatmap_eval": {"ja": "PQ評価ステップ：温度設定なし",
-                            "en": "PQ eval step: no temperature setting"},
     "cfg.grp.init": {"ja": "初期ストレス（Aging 再開）", "en": "Initial stress (resume aging)"},
     "cfg.model_csv": {"ja": "参照CSV: {name}", "en": "CSV: {name}"},
     "cfg.model_csv_none": {"ja": "参照CSV: （なし・インライン値）", "en": "CSV: (none, inline values)"},
@@ -259,9 +279,9 @@ STR: dict[str, dict[str, str]] = {
     "cfg.bc.base": {"ja": "差し替えなし：パネル設定（①）の BC設定 {name} を使います",
                     "en": "No override: uses the BC settings {name} of the panel settings (tab 1)"},
     "cfg.bc.note": {"ja": "個体ごとに比べるときは、そのステップの初期ストレスを「なし」にします。"
-                          "「前ステップ継承」のステップは、前のステップと同じ BC設定でなければ実行できません",
+                          "「前ステップ継承」「ステップを指定して継承」のステップは、継承元のステップと同じ BC設定でなければ実行できません",
                     "en": "To compare panel units, set the initial stress of the step to 'none'. "
-                          "A step that inherits the previous stress must use the same BC settings as the previous step"},
+                          "A step that inherits stress (from the previous step or a chosen step) must use the same BC settings as its source step"},
     "cfg.init.file_r": {"ja": "初期 stat_r CSV", "en": "Initial stat_r CSV"},
     "cfg.init.file_g": {"ja": "初期 stat_g CSV", "en": "Initial stat_g CSV"},
     "cfg.init.file_b": {"ja": "初期 stat_b CSV", "en": "Initial stat_b CSV"},
@@ -281,6 +301,20 @@ STR: dict[str, dict[str, str]] = {
     "cfg.pv.none": {"ja": "（ステップ未選択）", "en": "(no step selected)"},
     "cfg.pv.first": {"ja": "（初回 / 継承なし）", "en": "(first / no inheritance)"},
     "cfg.pv.prev_notrun": {"ja": "前ステップ #{n} は未実行です", "en": "Previous step #{n} not run yet"},
+    "cfg.pv.src": {"ja": "継承元（ステップ #{n}）の画像", "en": "Source step #{n} image"},
+    "cfg.pv.src_named": {"ja": "継承元（ステップ #{n}）の画像（{name}）", "en": "Source step #{n} image ({name})"},
+    "cfg.pv.src_notrun": {"ja": "継承元のステップ #{n} は未実行です", "en": "Source step #{n} not run yet"},
+    "cfg.pv.src_unset": {"ja": "（継承元のステップが未指定です）", "en": "(source step not set)"},
+    "cfg.init.step": {"ja": "継承元のステップ", "en": "Source step"},
+    "cfg.init.step_unset": {"ja": "（選んでください）", "en": "(choose a step)"},
+    "cfg.init.step_item": {"ja": "#{n}  {name}（{kind}）", "en": "#{n}  {name} ({kind})"},
+    "cfg.init.step_none": {"ja": "このステップより前のステップがありません", "en": "There is no step before this step"},
+    "cfg.init.step_note": {"ja": "選んだステップを実行した後のストレス（累積時間）から始めます。"
+                                 "PQ評価のステップはストレスを変えないので、Aging のステップを選べば、"
+                                 "その Aging の後に別の PQ評価を枝分かれして行えます。",
+                           "en": "Starts from the stress (accumulated time) after the chosen step. "
+                                 "A PQ Eval step does not change the stress, so by choosing an Aging step "
+                                 "you can branch another PQ evaluation off after that Aging."},
     "cfg.err.title": {"ja": "入力エラー", "en": "Input error"},
     "cfg.err.model": {"ja": "モデルパラメータ表に数値でない値があります。",
                       "en": "The model parameter table contains non-numeric values."},

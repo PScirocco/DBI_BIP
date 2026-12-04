@@ -67,6 +67,8 @@ class SimWorker(QThread):
         self.resume = resume
         self.stopped_result: engine.RunResult | None = None
         self._cum_done = 0.0
+        self._cum_by_idx: dict = {}                     # ステップ（0始まり）→ 実行後の累積 Aging 時間
+        self._cur_idx: int | None = None
         self._dt_accel = 0.0
         self._indices = ([only_index] if only_index is not None
                          else list(range(len(sequence.recipes))))
@@ -78,8 +80,10 @@ class SimWorker(QThread):
             r = self.sequence.recipes[idx]
             self.sig_step.emit(pos, n, r.recipe_name)
             self._dt_accel = self._seconds_per_frame(r)
-            if r.init_stress != "prev":
-                self._cum_done = 0.0                 # 前ステップを継承しない → 累積は数え直し（engine.run_sequence と同じ）
+            self._cur_idx = idx
+            # 継承するステップは継承元の累積から、しなければ 0 から（engine.run_sequence と同じ）
+            src = self.sequence.inherit_source(idx)
+            self._cum_done = self._cum_by_idx.get(src, 0.0) if src is not None else 0.0
         if fd == ft or fd % 10 == 0 or fd == 1:
             from bisim.ui.widgets import bgr_to_qimage
             qimg = bgr_to_qimage(preview_bgr) if preview_bgr is not None else None
@@ -102,6 +106,8 @@ class SimWorker(QThread):
             self.stopped_result = res
             return
         self._cum_done = res.cumulative_aging_seconds
+        if self._cur_idx is not None:
+            self._cum_by_idx[self._cur_idx] = res.cumulative_aging_seconds
         self.sig_aging.emit(engine.format_aging(res.cumulative_aging_seconds))
         outputs = engine.write_recipe_outputs(
             result=res, folders=self.sequence.folders,
@@ -352,6 +358,8 @@ class MainWindow(QMainWindow):
         self.steps_changed()
         self.steps_tab._select_row(self.current_row)
         self.logger.action(f"レシピ読込: {Path(path).name}")
+        if getattr(recipe, "_legacy_eval_temp", False):        # 以前の形式の PQ評価（2026-12-04）
+            self.logger.action(f"以前の形式の PQ評価のレシピのため、固定温度 {recipe.fixed_temp_c:g}℃ にしました")
         self.statusBar().showMessage(t("status.recipe_loaded", name=recipe.recipe_name), 4000)
 
     def save_recipe(self):
@@ -448,6 +456,12 @@ class MainWindow(QMainWindow):
                     self.logger.error(msg)
                     QMessageBox.critical(self, t("dlg.err.title"), msg)
                     return False
+        refs = seq.step_ref_problems(indices)
+        if refs:                                       # ステップ指定の継承元が未指定・後ろ（2026-12-04）
+            msg = t("panel.err.stepref", items="\n".join(t(f"panel.err.stepref_{why}", n=n) for n, why in refs))
+            self.logger.error(msg)
+            QMessageBox.critical(self, t("dlg.err.title"), msg)
+            return False
         chain = seq.bcset_chain_problems(indices)
         if chain:
             msg = t("panel.err.chain", items="\n".join(t("panel.err.chain_item", n=n, a=a, b=b) for n, a, b in chain))
@@ -535,7 +549,7 @@ class MainWindow(QMainWindow):
             only = None
             check = list(range(len(rs)))
         for i in check:
-            needs_heatmap = not rs[i].is_eval and rs[i].heatmap_mode != "fixed"
+            needs_heatmap = rs[i].heatmap_mode != "fixed"        # PQ評価も（2026-12-04）
             if not rs[i].input_image or (needs_heatmap and not rs[i].heatmap):
                 QMessageBox.warning(self, t("run.msg.title"), t("run.msg.unset", n=i + 1))
                 return

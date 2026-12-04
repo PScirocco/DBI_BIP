@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
+    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -98,10 +98,12 @@ class StepsTab(QWidget):
         r = self.current_row()
         if r is None or not self.main.confirm_steps_shift():   # 後ろのステップの位置がずれる
             return
+        old = list(self._recipes())
         s = copy.deepcopy(self._recipes()[r])
         s.recipe_name = self._unique_name(s.recipe_name + t("steps.copy_suffix"))
         set_recipe_status(s, "pending")
         self._recipes().insert(r + 1, s)
+        self._remap_refs(old)
         self.main.steps_changed()
         self._select_row(r + 1)
 
@@ -109,7 +111,9 @@ class StepsTab(QWidget):
         r = self.current_row()
         if r is None or not self.main.confirm_steps_shift():
             return
+        old = list(self._recipes())
         del self._recipes()[r]
+        self._remap_refs(old)
         self.main.steps_changed()
 
     def _move(self, d):
@@ -121,9 +125,22 @@ class StepsTab(QWidget):
         if 0 <= j < len(rs):
             if not self.main.confirm_steps_shift():
                 return
+            old = list(rs)
             rs[r], rs[j] = rs[j], rs[r]
+            self._remap_refs(old)
             self.main.steps_changed()
             self._select_row(j)
+
+    def _remap_refs(self, old: list):
+        """ステップ指定の継承元の番号を付け直し、継承元が無くなった・後ろになったステップを知らせる（2026-12-04）。"""
+        seq = self.main.sequence
+        lost = seq.remap_step_refs(old)
+        later = [n for n, why in seq.step_ref_problems() if why == "later"]
+        for key, nums in (("steps.ref.lost", lost), ("steps.ref.later", later)):
+            if nums:
+                msg = t(key, nums=", #".join(str(n) for n in nums))
+                self.main.logger.action(msg.replace("\n", " "))
+                QMessageBox.warning(self, t("steps.ref.title"), msg)
 
     # -- selection --
     def current_row(self):

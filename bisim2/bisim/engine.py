@@ -554,13 +554,13 @@ def sequence_reference_size(sequence: Sequence, skip: Optional[tuple] = None) ->
 
     ステップ順に「入力画像 → ヒートマップ」と見ていき、最初に読めた画像のサイズを基準にする
     （通常はシーケンスの最初に選んだ画像）。動画か静止画かは問わない。ヒートマップは
-    実際に使う場合（Aging ステップ・ファイルモード）だけ数える。
+    実際に使う場合（ファイルモード。2026-12-04 から PQ評価も）だけ数える。
     ``skip=(index, field)`` の欄は除く（選び直そうとしている欄そのもの）。
     基準になる画像がまだ無ければ ``None``（何を選んでもよい）。
     """
     for i, r in enumerate(sequence.recipes):
         slots = [("input_image", r.input_image)]
-        if not r.is_eval and r.heatmap_mode == "file":
+        if r.heatmap_mode == "file":           # PQ評価もヒートマップを使う（2026-12-04）
             slots.append(("heatmap", r.heatmap))
         for field_key, name in slots:
             if not name or (skip is not None and (i, field_key) == tuple(skip)):
@@ -577,9 +577,9 @@ def sequence_reference_size(sequence: Sequence, skip: Optional[tuple] = None) ->
 # 静止画 Aging の仮想 fps（担当者決定 2026-10-19）。1フレーム = 1秒 × ACCEL_RATIO の Aging。
 # Aging 時間の刻みは ACCEL_RATIO で調整する。
 STILL_AGING_FPS = 1.0
-# 評価ステップの温度（評価は温度設定なし。2026-10-19 決定）。モデル変更で温度依存が
-# ストレス累積側に移るまでの暫定で、現行モデルでも A=0 なら結果に影響しない。
-EVAL_TEMP_C = 25.0
+# PQ評価の温度：2026-10-19〜12-03 は「温度設定なし・25℃ 固定」だった。2026-12-04 から Aging と同じく
+# レシピのヒートマップ／固定温度・TMP_L/H をコアに渡す（コアの引数なので、コアの中で使うかに関係なく設定できる
+# ようにする。担当者の指示）。以前の形式の PQ評価ステップは開いたときに固定温度 25℃ にする（model.Recipe.from_dict）
 
 
 def black_mask_bgr(img: np.ndarray) -> dict:
@@ -619,7 +619,7 @@ def run_recipe(
                        AGING_TIME で回数が決まる（0 なら1フレーム）。出力は最後の劣化画像（PNG）
     - 評価 × 静止画  : ストレスを貯めずに劣化後の画像を1枚作る
     - 評価 × 動画    : ストレスを貯めずに全フレームを1周回（劣化後の見え方の動画を作る）
-    評価ステップは温度設定なし（``EVAL_TEMP_C`` 固定・ヒートマップ不使用）。
+    温度は種別によらずレシピのヒートマップ／固定温度・TMP_L/H（PQ評価も。2026-12-04）。
     """
     control = control or RunControl()
     mm = model_param if model_param is not None else {k: list(v) for k, v in DEFAULT_MODEL.items()}
@@ -627,8 +627,8 @@ def run_recipe(
     if use_bcset is not None:
         use_bcset(bcset_path)
     eval_step = recipe.is_eval
-    fixed_temp = eval_step or recipe.heatmap_mode == "fixed"
-    temp_c = EVAL_TEMP_C if eval_step else recipe.fixed_temp_c
+    fixed_temp = recipe.heatmap_mode == "fixed"
+    temp_c = recipe.fixed_temp_c
     in_dir = Path(folders["input_image"])
     ht_dir = Path(folders["heatmap"])
     path_img = in_dir / recipe.input_image
@@ -638,7 +638,7 @@ def run_recipe(
     if path_ht is not None and (not recipe.heatmap or not path_ht.exists()):
         raise EngineError(f"ヒートマップが見つかりません: {path_ht}")
 
-    # 固定温度（ヒートマップなし、または評価ステップ）：source/main.py は無改変のまま、
+    # 固定温度（ヒートマップなし）：source/main.py は無改変のまま、
     # ht の中身に依らず一定温度になるよう TMP_L=TMP_H=固定温度 として渡す
     # （(ht/255)*(TMP_H-TMP_L)+TMP_L が定数になる）
     sim = dict(recipe.sim_param)
@@ -651,8 +651,8 @@ def run_recipe(
     if log:
         log.io("in", path_img.name)
         if eval_step:
-            log.action(f"評価ステップ（ストレスを貯めない・温度 {temp_c:g}℃ 固定）")
-        elif fixed_temp:
+            log.action("評価ステップ（ストレスを貯めない）")
+        if fixed_temp:
             log.action(f"固定温度 {temp_c:g}℃ でヒートマップ代用")
         else:
             log.io("in", path_ht.name)
@@ -805,7 +805,7 @@ def run_recipe(
             if writer is not None:
                 writer.release()
     else:
-        # 静止画の評価：ストレスを貯めずに劣化後の画像を1枚作る（評価は固定温度なので ht はダミー）
+        # 静止画の評価：ストレスを貯めずに劣化後の画像を1枚作る（ヒートマップ・固定温度は Aging と同じ）
         if control.stopped:
             stopped = True
         else:
@@ -1039,14 +1039,22 @@ def discard_recipe_outputs(result: RunResult) -> None:
 def _resolve_init_state(seq: Sequence, idx: int, recipe: Recipe, log) -> Optional[StressState]:
     if recipe.init_stress == "none":
         return None
-    if recipe.init_stress == "prev":
-        if idx == 0:
-            raise EngineError("初期ストレス=前ステップ継承 だが前ステップが無い")
+    if recipe.init_stress in ("prev", "step"):
+        src = seq.inherit_source(idx)
+        if src is None or not 0 <= src < idx:
+            if recipe.init_stress == "prev":
+                raise EngineError("初期ストレス=前ステップ継承 だが前ステップが無い")
+            raise EngineError(f"初期ストレス=ステップ指定 だが継承元のステップが正しくない"
+                              f"（ステップ{idx + 1:02d} → {recipe.init_stress_step}）")
         out_dir = Path(seq.folders["output"])
-        p_nn = seq.recipe_number(idx - 1)
-        p_rc = seq.recipes[idx - 1].recipe_name
+        p_nn = seq.recipe_number(src)
+        p_rc = seq.recipes[src].recipe_name
         paths = [out_dir / naming.output_name(seq.sequence_name, p_nn, p_rc, "stat", c)
                  for c in "rgb"]
+        missing = [x.name for x in paths if not x.is_file()]
+        if missing:
+            raise EngineError(f"継承元のステップ{src + 1:02d}の結果がありません（先に実行してください）: "
+                              + "、".join(missing))
         if log:
             log.action(f"ストレス継承: {paths[0].name} ほか")
         return StressState.load(*paths)
@@ -1072,14 +1080,28 @@ def run_sequence(
 ) -> list:
     control = control or RunControl()
     indices = [only_index] if only_index is not None else list(range(len(sequence.recipes)))
+    refs = sequence.step_ref_problems(indices)
+    if refs:                                      # ステップ指定の継承元が未指定・後ろのステップ（2026-12-04）
+        raise EngineError("ステップ指定の継承元が正しくありません: "
+                          + "、".join(f"ステップ{n:02d}（{'未指定' if why == 'unset' else '自分より後ろ'}）"
+                                     for n, why in refs))
     chain = sequence.bcset_chain_problems(indices)
     if chain:                                     # 前ステップ継承なのに BC設定（個体）が変わる（2026-11-25）
-        raise EngineError("前ステップ継承のステップで BC設定（個体）が前のステップと違います: "
+        raise EngineError("継承するステップで BC設定（個体）が継承元のステップと違います: "
                           + "、".join(f"ステップ{n:02d}（{a} → {b}）" for n, a, b in chain))
     results: list = []
-    cumulative = 0.0
-    prev_idx: Optional[int] = None
-    prev_state: Optional[StressState] = None
+    # この実行で計算したステップの stat と累積 Aging 時間。後のステップが継承するもの（前ステップ継承・
+    # ステップ指定）だけ残す（大きい画面では1ステップで数十〜100 MB になるため）。
+    # コアは stat を書き換えながら貯めるので、同じ stat を後でもう一度継承するステップがあれば複製を渡し、
+    # 最後に継承するステップには元を渡して手放す（枝分かれ。前ステップ継承だけのつながりは従来どおり複製しない）
+    uses: dict = {}
+    for i in indices:
+        s_ = sequence.inherit_source(i)
+        if s_ is not None:
+            uses[s_] = uses.get(s_, 0) + 1
+    needed = set(uses)
+    states: dict = {}
+    cumulatives: dict = {}
     for pos, idx in enumerate(indices):
         while control.paused and not control.stopped:
             time.sleep(0.05)
@@ -1095,11 +1117,17 @@ def run_sequence(
             rf, rv, ras = resume.frames_done, resume.video, resume.aging_seconds
             if log:
                 log.action(f"停止位置から再開: フレーム {rf} / Aging {format_aging(ras)}")
-        # "prev" は直前ステップの状態をメモリ直結（連続実行時）。単独実行時はディスクから。
-        elif recipe.init_stress == "prev" and prev_state is not None and prev_idx == idx - 1:
-            init_state = prev_state
+        # 継承元をこの実行で計算していればメモリから（連続実行時）。そうでなければディスクから。
+        elif sequence.inherit_source(idx) in states:
+            src = sequence.inherit_source(idx)
+            uses[src] -= 1
+            if uses[src] > 0:
+                s0 = states[src]
+                init_state = StressState(s0.r.copy(), s0.g.copy(), s0.b.copy())
+            else:
+                init_state = states.pop(src)
             if log:
-                log.action("ストレス継承: 直前ステップ（メモリ）")
+                log.action(f"ストレス継承: ステップ{src + 1:02d}（メモリ）")
         else:
             init_state = _resolve_init_state(sequence, idx, recipe, log)
 
@@ -1115,14 +1143,14 @@ def run_sequence(
             progress_cb=_pcb, log=log, max_frames=max_frames,
             model_param=sequence.panel.model_param, bcset_path=sequence.bcset_path(idx),
         )
-        # 累積 Aging 時間は「今のストレスの履歴」の時間。初期ストレスが前ステップ継承でなければ
-        # （なし・ファイル指定）このステップから数え直す（2026-11-19。以前はシーケンスの最初からの合計だった）
-        if recipe.init_stress != "prev":
-            cumulative = 0.0
-        cumulative += res.aging_seconds
-        res.cumulative_aging_seconds = cumulative
+        # 累積 Aging 時間は「今のストレスの履歴」の時間。継承するステップは継承元の累積に足す。
+        # 継承しなければ（なし・ファイル指定）このステップから数え直す（2026-11-19。以前はシーケンスの最初からの合計だった）。
+        # 継承元をこの実行で計算していなければ 0 から（累積はファイルに残していないため。以前から同じ）
+        src = sequence.inherit_source(idx)
+        res.cumulative_aging_seconds = cumulatives.get(src, 0.0) + res.aging_seconds
         results.append(res)
-        prev_idx, prev_state = idx, res.state
+        if idx in needed and not res.stopped:
+            states[idx], cumulatives[idx] = res.state, res.cumulative_aging_seconds
         if step_done_cb:
             step_done_cb(res)
         if res.stopped:
